@@ -1,0 +1,85 @@
+name: Build VinzChess APK
+
+# =============================================================
+# CARA KERJA:
+# 1. Upload / replace file .zip di root repo (lewat web GitHub
+#    atau git push). ZIP TIDAK perlu diekstrak manual.
+# 2. Workflow ini otomatis: ekstrak zip terbaru -> build APK
+#    (debug + release) -> upload sebagai artifact yang bisa
+#    di-download.
+# 3. Kalau push pakai tag (v1.3.0 dst), APK otomatis masuk
+#    GitHub Release.
+# Arsitektur project tidak diubah sama sekali — zip adalah
+# sumber kebenaran, ekstraksi terjadi di server GitHub.
+# =============================================================
+
+on:
+  push:
+    paths:
+      - '*.zip'          # trigger setiap zip di root berubah
+  workflow_dispatch: {}  # bisa juga dijalankan manual dari tab Actions
+
+jobs:
+  build:
+    name: Ekstrak zip & build APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Cari & ekstrak zip terbaru
+        run: |
+          set -euo pipefail
+          ZIP=$(ls -t *.zip 2>/dev/null | head -n1)
+          if [ -z "${ZIP}" ]; then
+            echo "::error::Tidak ada file .zip di root repo! Upload zip-nya dulu."
+            exit 1
+          fi
+          echo "Building dari: ${ZIP}"
+          echo "ZIP_NAME=${ZIP}" >> "$GITHUB_ENV"
+          rm -rf project && mkdir project
+          unzip -q "${ZIP}" -d project
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Pastikan SDK platform 34 & build-tools ada
+        run: yes | sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - name: Setup Gradle 8.5
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Build APK (debug + release)
+        working-directory: project
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Kumpulkan APK
+        run: |
+          mkdir -p out
+          cp project/app/build/outputs/apk/debug/app-debug.apk \
+             "out/VinzChess-Debug.apk"
+          cp project/app/build/outputs/apk/release/app-release-unsigned.apk \
+             "out/VinzChess-Release-Unsigned.apk"
+          ls -la out/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VinzChess-APK
+          path: out/*.apk
+          retention-days: 30
+
+      # Opsional: bikin GitHub Release otomatis kalau di-push pakai tag,
+      # contoh: git tag v1.3.0 && git push origin v1.3.0
+      - name: Buat Release (hanya saat push tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.apk
+          generate_release_notes: true
